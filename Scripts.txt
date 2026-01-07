@@ -1,0 +1,151 @@
+DROP DATABASE IF EXISTS payroll_db;
+CREATE DATABASE payroll_db;
+
+
+==========================================
+TABLES
+==========================================
+
+-- Table: Departments (For dropdowns and organization)
+
+CREATE TABLE departments (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    dept_name VARCHAR(50) NOT NULL UNIQUE
+);
+
+
+==========Table: Employees (master list)==========
+
+CREATE TABLE employees (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    department VARCHAR(50), -- Stores name for simplicity, or could link to departments.id
+    daily_rate FLOAT NOT NULL
+);
+
+
+==========Table: Users (For Login)==========
+
+CREATE TABLE users (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    username VARCHAR(50) NOT NULL UNIQUE,
+    password VARCHAR(255) NOT NULL,
+    role ENUM('admin', 'user') NOT NULL
+);
+
+
+==========Table: Attendance (Logs for "Present" or "Payroll Run")==========
+
+CREATE TABLE attendance (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT,
+    log_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+    status VARCHAR(50),
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+);
+
+
+==========Table: Payroll (history)==========
+-- Updated with 'hours_worked' and 'days_absent'
+
+CREATE TABLE payroll (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    employee_id INT,
+    days_worked INT,
+    hours_worked FLOAT DEFAULT 0,  -- New: For partial days (15 mins, half day)
+    days_absent INT DEFAULT 0,     -- New: For record keeping
+    net_pay FLOAT,
+    status VARCHAR(50),
+    payroll_date DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+);
+
+
+==========================================
+STORED PROCEDURES & TRIGGERS
+==========================================
+
+==========Procedure: GenerateSalary==========
+-- Calculates Pay = (Days * DailyRate) + (Hours * HourlyRate) - Deductions
+
+DELIMITER //
+CREATE PROCEDURE GenerateSalary(
+    IN p_emp_id INT, 
+    IN p_days_worked INT, 
+    IN p_hours_worked FLOAT, 
+    IN p_days_absent INT, 
+    IN p_other_deductions FLOAT
+)
+BEGIN
+    DECLARE v_daily_rate FLOAT;
+    DECLARE v_hourly_rate FLOAT;
+    DECLARE v_gross_pay FLOAT;
+    DECLARE v_net_pay FLOAT;
+    
+    -- 1. Get Rates
+    SELECT daily_rate INTO v_daily_rate FROM employees WHERE id = p_emp_id;
+    SET v_hourly_rate = v_daily_rate / 8; -- Assuming 8-hour workday
+    
+    -- 2. Calculate Gross Pay
+    SET v_gross_pay = (v_daily_rate * p_days_worked) + (v_hourly_rate * p_hours_worked);
+    
+    -- 3. Calculate Net Pay
+    SET v_net_pay = v_gross_pay - p_other_deductions;
+    
+    -- 4. Insert Record
+    INSERT INTO payroll (employee_id, days_worked, hours_worked, days_absent, net_pay, status, payroll_date) 
+    VALUES (p_emp_id, p_days_worked, p_hours_worked, p_days_absent, v_net_pay, 'Generated', NOW());
+END //
+DELIMITER ;
+
+
+==========Trigger: Automatic Checks (Bonus & Negative Pay Prevention)==========
+
+DELIMITER //
+CREATE TRIGGER Before_Payroll_Insert 
+BEFORE INSERT ON payroll
+FOR EACH ROW 
+BEGIN
+    -- Bonus Rule: +500 if worked >= 25 days
+    IF NEW.days_worked >= 25 THEN
+        SET NEW.net_pay = NEW.net_pay + 500;
+        SET NEW.status = CONCAT(NEW.status, ' + Bonus');
+    END IF;
+
+    -- Prevent Negative Salary
+    IF NEW.net_pay < 0 THEN
+        SET NEW.net_pay = 0;
+        SET NEW.status = 'Debt/Deduction Only';
+    END IF;
+END //
+DELIMITER ;
+
+
+==========================================
+VIEWS (For Reports)
+==========================================
+
+==========View: Monthly Report==========
+
+CREATE VIEW view_monthly_report AS
+SELECT 
+    DATE_FORMAT(payroll_date, '%M %Y') as month_year, 
+    DATE_FORMAT(payroll_date, '%Y-%m') as sort_date,
+    SUM(net_pay) as total_payout, 
+    COUNT(id) as total_transactions 
+FROM payroll 
+GROUP BY DATE_FORMAT(payroll_date, '%Y-%m');
+
+
+==========================================
+INSERT SAMPLE DATA
+==========================================
+
+INSERT INTO departments (dept_name) VALUES ('IT'), ('HR'), ('Sales');
+
+==========Insert Employees==========
+
+INSERT INTO employees (name, department, daily_rate) VALUES 
+('Juan Tamad', 'IT', 1000),
+('Pedro Hil', 'HR', 2000),
+('Tangol', 'Sales', 5000);
